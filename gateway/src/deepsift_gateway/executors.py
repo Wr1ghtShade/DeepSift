@@ -24,11 +24,17 @@ from deepsift_sdk.manifest import Manifest
 from deepsift_sdk.messages import ErrorCode, ErrorInfo, Event, EventKind, Task
 from deepsift_sdk.runner import execute
 from deepsift_sdk.service import Service
+from deepsift_sdk.setup import SetupCommand, SetupSessions, SetupStep
 from pydantic import ValidationError
 
 log = logging.getLogger(__name__)
 
 EventHandler = Callable[[Event], Awaitable[None]]
+StepHandler = Callable[[SetupStep], Awaitable[None]]
+
+
+async def _ignore_step(step: SetupStep) -> None:
+    return None
 
 
 @dataclass(frozen=True)
@@ -67,6 +73,12 @@ class Executor(Protocol):
 
     async def services(self) -> dict[str, ServiceInfo]: ...
 
+    def on_setup_step(self, handler: StepHandler) -> None: ...
+
+    async def setup_command(self, command: SetupCommand) -> None: ...
+
+    async def setup_instance(self, service: str) -> str | None: ...
+
 
 class LocalExecutor:
     def __init__(self, services: Mapping[str, Service]) -> None:
@@ -79,11 +91,33 @@ class LocalExecutor:
         self._ready: dict[str, asyncio.Task[None]] = {}
         self._jobs: dict[str, asyncio.Task[None]] = {}
         self._on_event: EventHandler | None = None
+        self._on_step: StepHandler = _ignore_step
+        self._setups: dict[str, SetupSessions] = {}
+
+    def on_setup_step(self, handler: StepHandler) -> None:
+        self._on_step = handler
+
+    async def setup_instance(self, service: str) -> str | None:
+        return "local" if service in self._services else None
+
+    async def setup_command(self, command: SetupCommand) -> None:
+        service = self._services.get(command.service)
+        if service is None:
+            return
+        if command.service not in self._setups:
+
+            async def send(step: SetupStep) -> None:
+                await self._on_step(step)
+
+            self._setups[command.service] = SetupSessions(service, "local", send)
+        await self._setups[command.service].handle(command)
 
     async def start(self, on_event: EventHandler) -> None:
         self._on_event = on_event
 
     async def stop(self) -> None:
+        for sessions in self._setups.values():
+            await sessions.close()
         jobs = list(self._jobs.values())
         for job in jobs:
             job.cancel()
@@ -175,6 +209,32 @@ class BusExecutor:
         self._loop: asyncio.Task[None] | None = None
         self._on_event: EventHandler | None = None
         self._stopping = False
+        self._on_step: StepHandler = _ignore_step
+        self._steps: asyncio.Task[None] | None = None
+
+    def on_setup_step(self, handler: StepHandler) -> None:
+        self._on_step = handler
+
+    async def _relay_steps(self) -> None:
+        while not self._stopping:
+            try:
+                async for step in self.bus.setup_steps():
+                    await self._on_step(step)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - Redis restarts must not kill the gateway
+                log.exception("reading setup steps failed, retrying")
+                await asyncio.sleep(1.0)
+
+    async def setup_instance(self, service: str) -> str | None:
+        """A live instance to talk to, preferring one that is not busy."""
+        beats = (await self._heartbeats()).get(service, [])
+        if not beats:
+            return None
+        return sorted(beats, key=lambda i: (i.state == "busy", i.id))[0].id
+
+    async def setup_command(self, command: SetupCommand) -> None:
+        await self.bus.publish_setup_command(command)
 
     def _key(self, *parts: str) -> str:
         return self.bus._key(*parts)  # noqa: SLF001 - same package family
@@ -184,11 +244,16 @@ class BusExecutor:
         last = await self.bus.redis.xrevrange(self._key("events"), count=1)
         events_from = last[0][0] if last else "0-0"
         self._loop = asyncio.create_task(self._consume(events_from))
+        self._steps = asyncio.create_task(self._relay_steps())
 
     async def stop(self) -> None:
         # Some Redis client versions swallow a cancellation that lands mid-read, so
         # the loop also checks a flag, and the wait is bounded.
         self._stopping = True
+        if self._steps is not None:
+            self._steps.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._steps
         if self._loop is not None:
             self._loop.cancel()
             with contextlib.suppress(asyncio.CancelledError, TimeoutError):

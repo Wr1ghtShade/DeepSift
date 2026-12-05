@@ -277,6 +277,25 @@ Example: Sherlock gives 0.6 and Maigret 0.7, so the profile scores 1 − 0.4 × 
 
 Downloaded files (avatars, exports) are content-addressed: stored under their SHA-256, which removes duplicates for free. v1 uses a local volume (`/data/blobs/<first 2 hex>/<sha256>`). Every image runs as the same user, `deepsift` with uid and gid 10001, so all of them can read and write the shared volume. The SDK hides it behind a `Storage` interface so an S3-compatible backend (MinIO) can replace it later without changes to services.
 
+## 15. Interactive setup
+
+Some services need a one-time step only a person can do, such as linking a WhatsApp device or logging in to Telegram. A service that sets `setup: true` in its manifest implements `Service.interactive_setup(io)` as a short conversation:
+
+- `await io.ask(message, fields)` shows a form and returns the answers. Each field has `name`, `label`, `kind` (`text`, `secret`, `tel`, `number`), `hint` and `optional`.
+- `await io.show(message, code=None)` shows a message, and a code to type elsewhere, while the service waits.
+- Returning ends the setup with that message; a `ServiceError` ends it with its message.
+
+Transport, never stored: Redis pub/sub (not streams).
+
+| Channel | Direction | Payload |
+|---|---|---|
+| `deepsift:setup:<service>` | gateway → service | `SetupCommand`: `session_id`, `service`, `instance`, `action` (`start`, `input`, `cancel`), `values` |
+| `deepsift:setup-steps` | service → gateway | `SetupStep`: `session_id`, `service`, `instance`, `state` (`working`, `ask`, `show`, `done`, `error`), `message`, `fields`, `code` |
+
+The gateway picks one live instance and addresses it; other instances ignore the command. Steps carry prompts and codes, never answers. A question waits 5 minutes for an answer, a whole setup 15 minutes. After `done`, the worker checks `missing_setup()` again at once and starts taking tasks without a restart.
+
+Gateway API: `POST /services/{name}/setup` starts a session (`409` if the service has no setup, is not running, or already has one in progress), `GET /setup/{id}` returns the current step, `POST /setup/{id}/input { "values": {...} }` answers it (`409` unless the service is asking), `DELETE /setup/{id}` cancels it. Sessions live in the gateway's memory for 30 minutes. `GET /services` gives each service's `setup` flag.
+
 ## Decisions log
 
 | Date | Decision |
@@ -286,3 +305,4 @@ Downloaded files (avatars, exports) are content-addressed: stored under their SH
 | 2026-11-14 | Confidence: noisy-OR with an avatar bonus (section 13) |
 | 2026-11-14 | Gateway: FastAPI, PostgreSQL in the stack and SQLite on a laptop (SQLAlchemy async); runs tasks in-process when no Redis is set |
 | 2026-11-14 | Gateway auth: one API token until the login screen; browsers swap it for a `__Host-` session cookie. Security follows web.dev / modern-web-guidance (nonce CSP + Trusted Types, Fetch Metadata, COOP/CORP) |
+| 2026-12-06 | Interactive setup from the GUI (section 15): pub/sub so answers are never stored; one instance per session |

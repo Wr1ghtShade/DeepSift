@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import itertools
 from collections import defaultdict
+from collections.abc import AsyncIterator
 
 from ..manifest import Manifest
 from ..messages import Event, Task
+from ..setup import SetupCommand, SetupStep
 from .base import Delivery
 
 
@@ -19,6 +21,8 @@ class MemoryBus:
         self.registry: dict[str, dict] = {}
         self.heartbeats: dict[tuple[str, str], dict] = {}
         self.acked: list[str] = []
+        self._setup_subscribers: dict[str, list[asyncio.Queue[SetupCommand]]] = defaultdict(list)
+        self._step_subscribers: list[asyncio.Queue[SetupStep]] = []
 
     async def publish_task(self, task: Task) -> None:
         await self._tasks[task.service].put(Delivery(str(next(self._ids)), task))
@@ -62,3 +66,29 @@ class MemoryBus:
             "running": running,
             "missing": missing or [],
         }
+
+    async def publish_setup_command(self, command: SetupCommand) -> None:
+        for queue in self._setup_subscribers[command.service]:
+            queue.put_nowait(command)
+
+    async def publish_setup_step(self, step: SetupStep) -> None:
+        for queue in self._step_subscribers:
+            queue.put_nowait(step)
+
+    async def setup_commands(self, service: str) -> AsyncIterator[SetupCommand]:
+        queue: asyncio.Queue[SetupCommand] = asyncio.Queue()
+        self._setup_subscribers[service].append(queue)
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            self._setup_subscribers[service].remove(queue)
+
+    async def setup_steps(self) -> AsyncIterator[SetupStep]:
+        queue: asyncio.Queue[SetupStep] = asyncio.Queue()
+        self._step_subscribers.append(queue)
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            self._step_subscribers.remove(queue)

@@ -22,6 +22,7 @@ from .bus.base import Bus, Delivery
 from .ids import new_id
 from .runner import execute
 from .service import Service
+from .setup import SetupSessions, SetupStep
 
 log = logging.getLogger("deepsift.worker")
 
@@ -73,10 +74,11 @@ async def serve(
                     ready.set()
             current = "busy" if running else ("ready" if ready.is_set() else "needs_config")
             await bus.heartbeat(manifest.name, instance, current, len(running), HEARTBEAT_TTL, todo)
-            try:
-                await asyncio.wait_for(stop.wait(), HEARTBEAT_EVERY)
-            except TimeoutError:
-                pass
+            waits = {asyncio.ensure_future(stop.wait()), asyncio.ensure_future(recheck.wait())}
+            await asyncio.wait(waits, timeout=HEARTBEAT_EVERY, return_when=asyncio.FIRST_COMPLETED)
+            for pending in waits:
+                pending.cancel()
+            recheck.clear()
 
     async def handle(delivery: Delivery) -> None:
         try:
@@ -85,6 +87,26 @@ async def serve(
         finally:
             slots.release()
 
+    recheck = asyncio.Event()
+
+    async def send_step(step: SetupStep) -> None:
+        await bus.publish_setup_step(step)  # type: ignore[attr-defined]
+        if step.state == "done":
+            recheck.set()  # take tasks right away, not at the next heartbeat
+
+    async def setup_loop() -> None:
+        sessions = SetupSessions(service, instance, send_step)
+        try:
+            async for command in bus.setup_commands(manifest.name):  # type: ignore[attr-defined]
+                await sessions.handle(command)
+        finally:
+            await sessions.close()
+
+    setup_task = (
+        asyncio.create_task(setup_loop())
+        if manifest.setup and hasattr(bus, "setup_commands")
+        else None
+    )
     beat_task = asyncio.create_task(beat())
     try:
         if not ready.is_set():
@@ -115,6 +137,9 @@ async def serve(
             await asyncio.gather(*running, return_exceptions=True)
         stop.set()
         beat_task.cancel()
+        if setup_task is not None:
+            setup_task.cancel()
+            await asyncio.gather(setup_task, return_exceptions=True)
         await bus.deregister(manifest, instance)
         await service.close()
 

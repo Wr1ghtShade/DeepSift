@@ -6,17 +6,26 @@ Streams, all prefixed with ``deepsift:``:
 - ``events``: events from all services, read by the gateway
 - ``registry``: register and deregister events with manifests
 - ``heartbeat:<service>:<instance>``: plain keys with a TTL
+
+Pub/sub channels, for interactive setup (contract section 15). Answers to setup
+questions go through pub/sub so that they are never stored:
+
+- ``setup:<service>``: commands from the gateway (start, input, cancel)
+- ``setup-steps``: steps from the services back to the gateway
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
 
 from redis import asyncio as aioredis
 from redis.exceptions import ResponseError
 
 from ..manifest import Manifest
 from ..messages import Event, Task
+from ..setup import SetupCommand, SetupStep
 from .base import Delivery
 
 EVENTS_MAXLEN = 100_000
@@ -143,3 +152,43 @@ class RedisBus:
             json.dumps({"state": state, "running": running, "missing": missing or []}),
             ex=ttl,
         )
+
+    # -- interactive setup (pub/sub, nothing stored) ------------------------------------
+
+    async def publish_setup_command(self, command: SetupCommand) -> None:
+        await self.redis.publish(self._key("setup", command.service), command.model_dump_json())
+
+    async def publish_setup_step(self, step: SetupStep) -> None:
+        await self.redis.publish(self._key("setup-steps"), step.model_dump_json())
+
+    async def _listen(self, channel: str) -> AsyncIterator[str]:
+        pubsub = self.redis.pubsub()
+        await pubsub.subscribe(channel)
+        try:
+            while True:
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                if message is None:
+                    await asyncio.sleep(0)
+                    continue
+                data = message.get("data")
+                if isinstance(data, bytes):
+                    data = data.decode("utf-8", "replace")
+                if isinstance(data, str):
+                    yield data
+        finally:
+            await pubsub.unsubscribe(channel)
+            await pubsub.aclose()
+
+    async def setup_commands(self, service: str) -> AsyncIterator[SetupCommand]:
+        async for raw in self._listen(self._key("setup", service)):
+            try:
+                yield SetupCommand.model_validate_json(raw)
+            except ValueError:
+                continue
+
+    async def setup_steps(self) -> AsyncIterator[SetupStep]:
+        async for raw in self._listen(self._key("setup-steps")):
+            try:
+                yield SetupStep.model_validate_json(raw)
+            except ValueError:
+                continue

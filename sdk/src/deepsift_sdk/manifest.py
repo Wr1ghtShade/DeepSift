@@ -53,6 +53,8 @@ class Manifest(BaseModel):
     config: list[str] = Field(default_factory=list)
     optional_secrets: list[str] = Field(default_factory=list)
     enabled_by_default: bool = True
+    #: The service offers an interactive setup (Service.interactive_setup).
+    setup: bool = False
     options: dict[str, OptionSpec] = Field(default_factory=dict)
 
     @field_validator("timeout", mode="before")

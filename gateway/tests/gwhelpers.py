@@ -8,6 +8,7 @@ from fakes import (
     AvatarProfileService,
     FakeHashService,
     FakeService,
+    LinkService,
     OtherFakeService,
     make_manifest,
 )
@@ -38,6 +39,7 @@ def make_services() -> dict:
         FakeHashService,
         SlowService,
         OptInService,
+        LinkService,
     ]
     return {cls.get_manifest().name: cls() for cls in classes}
 

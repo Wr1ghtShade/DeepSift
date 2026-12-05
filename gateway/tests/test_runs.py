@@ -287,5 +287,5 @@ def test_info(api: TestClient) -> None:
     info = api.get("/api/v1/info").json()
     assert info["executor"] == "local"
     assert info["database"] == "sqlite"
-    assert info["services"] == info["services_online"] == 6
+    assert info["services"] == 7 and info["services_online"] == 6  # "link" needs setup
     assert info["contract"] == 1

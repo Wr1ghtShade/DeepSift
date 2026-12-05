@@ -16,6 +16,7 @@ from typing import Annotated, Any, Literal
 from deepsift_sdk.entities import SELECTOR_TYPES, EntityType
 from deepsift_sdk.local import MAX_DEPTH, discover
 from deepsift_sdk.messages import CONTRACT_VERSION
+from deepsift_sdk.setup import MAX_ANSWER_LENGTH, SetupCommand
 from deepsift_sdk.storage import LocalStorage
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
@@ -52,6 +53,7 @@ from .security import (
     same_token,
 )
 from .settings import Settings
+from .setup import SetupManager
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +103,10 @@ class ServicePatch(BaseModel):
     enabled: bool
 
 
+class SetupInput(BaseModel):
+    values: dict[str, Annotated[str, Field(max_length=MAX_ANSWER_LENGTH)]] = Field(max_length=10)
+
+
 class LoginIn(BaseModel):
     token: str = Field(min_length=1, max_length=256)
 
@@ -132,6 +138,8 @@ class Gateway:
             settings.secure_cookies,
         )
         self.throttle = LoginThrottle()
+        self.setup = SetupManager()
+        self.executor.on_setup_step(self.setup.update)
         self.storage = LocalStorage(settings.blobs_dir)
 
     async def start(self) -> None:
@@ -599,6 +607,7 @@ def api_router() -> APIRouter:
                 "rate_limit": info.manifest.rate_limit,
                 "enabled": enabled[name],
                 "enabled_by_default": info.manifest.enabled_by_default,
+                "setup": info.manifest.setup,
                 "state": info.state,
                 "missing": info.missing,
                 "options": {key: spec.model_dump() for key, spec in info.manifest.options.items()},
@@ -616,6 +625,73 @@ def api_router() -> APIRouter:
             raise HTTPException(404, "service not found")
         await gw.orchestrator.set_enabled(name, body.enabled)
         return {"name": name, "enabled": body.enabled}
+
+    # -- interactive setup (contract section 15) -------------------------------------
+
+    @router.post("/services/{name}/setup", status_code=201)
+    async def start_setup(name: str, gw: GatewayDep) -> dict[str, Any]:
+        infos, _ = await gw.orchestrator.services()
+        info = infos.get(name)
+        if info is None:
+            raise HTTPException(404, "service not found")
+        if not info.manifest.setup:
+            raise HTTPException(409, "this service has no interactive setup")
+        if gw.setup.active_for(name) is not None:
+            raise HTTPException(409, "a setup is already in progress for this service")
+        instance = await gw.executor.setup_instance(name)
+        if instance is None:
+            raise HTTPException(409, "the service is not running")
+        try:
+            session = gw.setup.create(name, instance)
+        except OverflowError as exc:
+            raise HTTPException(429, str(exc)) from exc
+        await gw.executor.setup_command(
+            SetupCommand(session_id=session.id, service=name, instance=instance, action="start")
+        )
+        return session.out()
+
+    @router.get("/setup/{session_id}")
+    async def get_setup(session_id: str, gw: GatewayDep) -> dict[str, Any]:
+        session = gw.setup.get(session_id)
+        if session is None:
+            raise HTTPException(404, "setup not found")
+        return session.out()
+
+    @router.post("/setup/{session_id}/input", status_code=204)
+    async def answer_setup(session_id: str, body: SetupInput, gw: GatewayDep) -> Response:
+        session = gw.setup.get(session_id)
+        if session is None:
+            raise HTTPException(404, "setup not found")
+        if session.step is None or session.step.state != "ask":
+            raise HTTPException(409, "the service is not waiting for an answer")
+        await gw.executor.setup_command(
+            SetupCommand(
+                session_id=session.id,
+                service=session.service,
+                instance=session.instance,
+                action="input",
+                values=body.values,
+            )
+        )
+        # No second answer until the service asks again.
+        session.step = session.step.model_copy(update={"state": "working", "fields": []})
+        return Response(status_code=204)
+
+    @router.delete("/setup/{session_id}", status_code=204)
+    async def cancel_setup(session_id: str, gw: GatewayDep) -> Response:
+        session = gw.setup.get(session_id)
+        if session is not None:
+            if not session.finished:
+                await gw.executor.setup_command(
+                    SetupCommand(
+                        session_id=session.id,
+                        service=session.service,
+                        instance=session.instance,
+                        action="cancel",
+                    )
+                )
+            gw.setup.forget(session_id)
+        return Response(status_code=204)
 
     # -- blobs ------------------------------------------------------------------------
 

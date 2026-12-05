@@ -106,6 +106,15 @@ class Service(ABC):
     async def close(self) -> None:  # noqa: B027 - optional hook
         """Called once on shutdown."""
 
+    async def interactive_setup(self, io: Any) -> str:
+        """Link an account with the person in the GUI (manifest ``setup: true``).
+
+        ``io`` is a :class:`deepsift_sdk.setup.SetupIO`: ``await io.ask(...)`` for
+        answers, ``await io.show(...)`` for a code to type elsewhere. Return the message
+        to show when done; raise :class:`ServiceError` to fail with a clear message.
+        """
+        raise ServiceError(ErrorCode.NEEDS_CONFIG, "this service has no interactive setup")
+
     async def missing_setup(self) -> list[str]:
         """What is still to do before this service can work, beyond the secrets in its
         manifest (e.g. ``"log in: deepsift-telegram login"``). Empty means ready.

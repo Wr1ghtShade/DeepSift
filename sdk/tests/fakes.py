@@ -4,6 +4,7 @@ import asyncio
 
 from deepsift_sdk import Entity, EntityType, Manifest, Service, ServiceError, Task, TaskContext
 from deepsift_sdk.messages import ErrorCode
+from deepsift_sdk.setup import SetupField, SetupIO
 
 
 def make_manifest(name: str, **overrides) -> Manifest:
@@ -91,3 +92,24 @@ class FakeHashService(Service):
 class OtherFakeService(FakeService):
     _manifest = make_manifest("other-fake")
     profiles = (("https://example.org/u/alice", 0.7), ("https://other.example/alice", 0.4))
+
+
+class LinkService(FakeService):
+    """Asks for a phone, shows a code, asks for a PIN, then counts as linked."""
+
+    _manifest = make_manifest("link", setup=True)
+    linked = False
+
+    async def interactive_setup(self, io: SetupIO) -> str:
+        phone = (await io.ask("Numéro", [SetupField(name="phone", label="Numéro", kind="tel")]))[
+            "phone"
+        ]
+        await io.show("Saisissez ce code", code="ABCD-1234")
+        pin = (await io.ask("PIN", [SetupField(name="pin", label="PIN", kind="secret")]))["pin"]
+        if pin != "0000":
+            raise ServiceError(ErrorCode.INVALID_INPUT, "PIN incorrect")
+        self.linked = True
+        return f"Associé à {phone}"
+
+    async def missing_setup(self) -> list[str]:
+        return [] if self.linked else ["link"]

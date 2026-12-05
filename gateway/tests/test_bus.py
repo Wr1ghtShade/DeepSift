@@ -140,3 +140,53 @@ async def test_restart_marks_running_runs_interrupted(tmp_path: Path) -> None:
         assert (await session.get(Run, "run")).status == RunStatus.INTERRUPTED
         assert (await session.get(TaskRow, "task")).status == "cancelled"
     await engine.dispose()
+
+
+async def test_setup_over_redis(stack) -> None:
+    from deepsift_gateway.setup import SetupManager
+    from deepsift_sdk.setup import SetupCommand
+    from fakes import LinkService
+
+    orchestrator, bus, _ = stack
+    manager = SetupManager()
+    orchestrator.executor.on_setup_step(manager.update)
+    stop, workers = await start_workers(bus, LinkService())
+
+    async def registered() -> bool:
+        return await orchestrator.executor.setup_instance("link") is not None
+
+    await wait_for(registered)
+    instance = await orchestrator.executor.setup_instance("link")
+    session = manager.create("link", instance)
+
+    async def send(action: str, **values: str) -> None:
+        await orchestrator.executor.setup_command(
+            SetupCommand(
+                session_id=session.id,
+                service="link",
+                instance=instance,
+                action=action,
+                values=values,
+            )
+        )
+
+    async def state_is(state: str) -> None:
+        async def check() -> bool:
+            return bool(session.step and session.step.state == state)
+
+        await wait_for(check)
+
+    await send("start")
+    await state_is("ask")
+    await send("input", phone="+33622222222")
+
+    async def asks_pin() -> bool:
+        step = session.step
+        return bool(step and step.fields and step.fields[0].name == "pin")
+
+    await wait_for(asks_pin)
+    await send("input", pin="0000")
+    await state_is("done")
+    assert session.step.message == "Associé à +33622222222"
+    stop.set()
+    await asyncio.gather(*workers)
