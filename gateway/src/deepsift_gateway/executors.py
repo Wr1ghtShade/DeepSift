@@ -252,8 +252,8 @@ class BusExecutor:
         self._stopping = True
         if self._steps is not None:
             self._steps.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._steps
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(self._steps, timeout=2)
         if self._loop is not None:
             self._loop.cancel()
             with contextlib.suppress(asyncio.CancelledError, TimeoutError):

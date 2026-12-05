@@ -10,6 +10,7 @@ The bus URL comes from ``REDIS_URL`` (default ``redis://localhost:6379/0``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import logging
 import os
@@ -138,8 +139,10 @@ async def serve(
         stop.set()
         beat_task.cancel()
         if setup_task is not None:
+            # Bounded: on Python 3.11 a cancellation inside a Redis read can be swallowed.
             setup_task.cancel()
-            await asyncio.gather(setup_task, return_exceptions=True)
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(asyncio.gather(setup_task, return_exceptions=True), 2)
         await bus.deregister(manifest, instance)
         await service.close()
 
