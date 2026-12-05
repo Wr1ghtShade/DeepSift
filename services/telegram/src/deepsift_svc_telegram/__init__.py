@@ -1,8 +1,9 @@
 """DeepSift service: the Telegram account behind a phone number or a @username.
 
-Off by default. It works through a dedicated Telegram account, logged in once with
-``deepsift-telegram login``, and the official API (TELEGRAM_API_ID / TELEGRAM_API_HASH
-from my.telegram.org). Lookups are paced with a file-based limiter shared by every
+Unchecked by default. It works through a dedicated Telegram account, linked once with
+Associer in the GUI (or ``deepsift-telegram login``), and the official API keys from
+my.telegram.org (entered in the GUI, or TELEGRAM_API_ID / TELEGRAM_API_HASH).
+Lookups are paced with a file-based limiter shared by every
 process on the machine.
 
 Reported, all linked from the Telegram profile:
@@ -23,9 +24,20 @@ from typing import Any
 import phonenumbers
 from deepsift_sdk import Entity, EntityType, ErrorCode, Service, ServiceError, Task, TaskContext
 from deepsift_sdk.ratelimit import FileLimiter
+from deepsift_sdk.setup import SetupField, SetupIO
 from deepsift_sdk.storage import LocalStorage
+from telethon import errors
 
-from .gateway import TelethonGateway, TgUser, make_client, session_path
+from .gateway import (
+    TelethonGateway,
+    TgUser,
+    api_credentials,
+    make_client,
+    save_api_credentials,
+    session_path,
+)
+
+ATTEMPTS = 3
 
 __all__ = ["TelegramService"]
 
@@ -71,19 +83,121 @@ def profile_entity(user: TgUser) -> Entity:
     )
 
 
+def _who(me: Any) -> str:
+    username = getattr(me, "username", None)
+    return f"@{username}" if username else f"l'utilisateur {getattr(me, 'id', '?')}"
+
+
 class TelegramService(Service):
     def __init__(self) -> None:
         self.storage = LocalStorage()
         self._gateway: TelethonGateway | None = None
 
     async def missing_setup(self) -> list[str]:
-        """Logged in once? The secrets themselves are checked from the manifest."""
-        if self.manifest.missing_secrets():
-            return []
+        """API keys and a logged-in session, both set up once with Associer."""
+        if await asyncio.to_thread(api_credentials) is None:
+            return ["Telegram API keys (my.telegram.org): use Associer"]
         session = session_path().with_suffix(".session")
         if not await asyncio.to_thread(session.is_file):
-            return ["log in: deepsift-telegram login"]
+            return ["log the dedicated account in: use Associer"]
         return []
+
+    def setup_client(self, credentials: tuple[int, str]) -> Any:
+        """The Telethon client used for the setup. Tests replace this method."""
+        return make_client(credentials)
+
+    async def interactive_setup(self, io: SetupIO) -> str:
+        """API keys if missing, then phone number, code from Telegram, 2FA password."""
+        credentials = await asyncio.to_thread(api_credentials)
+        new_keys = credentials is None
+        if credentials is None:
+            answers = await io.ask(
+                "Clés de l'API Telegram du compte dédié : my.telegram.org > API development "
+                "tools > créer une application.",
+                [
+                    SetupField(name="api_id", label="api_id", kind="number"),
+                    SetupField(name="api_hash", label="api_hash", kind="secret"),
+                ],
+            )
+            if not answers["api_id"].isdigit():
+                raise ServiceError(ErrorCode.INVALID_INPUT, "api_id est un nombre.")
+            credentials = (int(answers["api_id"]), answers["api_hash"])
+
+        client = self.setup_client(credentials)
+        try:
+            await client.connect()
+            if await client.is_user_authorized():
+                me = await client.get_me()
+                return f"Déjà connecté en tant que {_who(me)}."
+            phone = (
+                await io.ask(
+                    "Numéro du compte Telegram DÉDIÉ (jamais votre numéro personnel).",
+                    [SetupField(name="phone", label="Numéro", kind="tel", hint="+33 6 …")],
+                )
+            )["phone"]
+            try:
+                sent = await client.send_code_request(phone)
+            except errors.ApiIdInvalidError as exc:
+                raise ServiceError(ErrorCode.INVALID_INPUT, "api_id ou api_hash refusé.") from exc
+            except errors.PhoneNumberInvalidError as exc:
+                raise ServiceError(ErrorCode.INVALID_INPUT, "Numéro refusé par Telegram.") from exc
+            except errors.FloodWaitError as exc:
+                raise ServiceError(
+                    ErrorCode.RATE_LIMITED, f"Telegram demande d'attendre {exc.seconds} s."
+                ) from exc
+
+            needs_password = False
+            message = "Code envoyé dans l'application Telegram du compte dédié (ou par SMS)."
+            for attempt in range(ATTEMPTS):
+                code = (
+                    await io.ask(message, [SetupField(name="code", label="Code", kind="number")])
+                )["code"]
+                try:
+                    await client.sign_in(
+                        phone=phone, code=code, phone_code_hash=sent.phone_code_hash
+                    )
+                    break
+                except errors.SessionPasswordNeededError:
+                    needs_password = True
+                    break
+                except errors.PhoneCodeInvalidError as exc:
+                    if attempt == ATTEMPTS - 1:
+                        raise ServiceError(ErrorCode.INVALID_INPUT, "Code incorrect.") from exc
+                    message = "Code incorrect, réessayez."
+                except errors.PhoneCodeExpiredError as exc:
+                    raise ServiceError(
+                        ErrorCode.INVALID_INPUT, "Code expiré : recommencez."
+                    ) from exc
+
+            if needs_password:
+                message = "Ce compte a un mot de passe (vérification en deux étapes)."
+                for attempt in range(ATTEMPTS):
+                    password = (
+                        await io.ask(
+                            message,
+                            [SetupField(name="password", label="Mot de passe", kind="secret")],
+                        )
+                    )["password"]
+                    try:
+                        await client.sign_in(password=password)
+                        break
+                    except errors.PasswordHashInvalidError as exc:
+                        if attempt == ATTEMPTS - 1:
+                            raise ServiceError(
+                                ErrorCode.INVALID_INPUT, "Mot de passe incorrect."
+                            ) from exc
+                        message = "Mot de passe incorrect, réessayez."
+
+            me = await client.get_me()
+        finally:
+            await client.disconnect()
+        if new_keys:
+            await asyncio.to_thread(save_api_credentials, *credentials)
+        # Lookups reconnect with the new session.
+        if self._gateway is not None:
+            await self._gateway.close()
+            self._gateway = None
+        return f"Connecté en tant que {_who(me)}."
 
     def gateway(self) -> TelethonGateway:
         """The Telegram connection, created on first use. Tests replace this method."""

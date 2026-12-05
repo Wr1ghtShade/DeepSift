@@ -6,6 +6,7 @@ import { createClient } from "redis";
 
 import { newId } from "./contract.js";
 import { manifest } from "./manifest.js";
+import { SetupSessions } from "./setup.js";
 
 const HEARTBEAT_EVERY_MS = 15_000;
 const HEARTBEAT_TTL_S = 45;
@@ -13,9 +14,9 @@ const EVENTS_MAXLEN = 100_000;
 
 /**
  * @param {{url: string, prefix?: string, isReady: () => boolean, handle: (task, emit) => Promise<void>,
- *          signal?: AbortSignal, log?: (msg: string) => void}} options
+ *          setupFlow?: (io) => Promise<string>, signal?: AbortSignal, log?: (msg: string) => void}} options
  */
-export async function serve({ url, prefix = "deepsift", isReady, handle, signal, log = () => {} }) {
+export async function serve({ url, prefix = "deepsift", isReady, handle, setupFlow, signal, log = () => {} }) {
   const client = createClient({ url });
   await client.connect();
   const name = manifest.name;
@@ -45,13 +46,36 @@ export async function serve({ url, prefix = "deepsift", isReady, handle, signal,
       JSON.stringify({
         state: state(),
         running,
-        missing: isReady() ? [] : ["link the account: deepsift-whatsapp link"],
+        missing: isReady() ? [] : ["link the dedicated account: use Associer"],
       }),
       { EX: HEARTBEAT_TTL_S },
     );
   };
   await beat();
   const timer = setInterval(() => beat().catch((e) => log(`heartbeat failed: ${e.message}`)), HEARTBEAT_EVERY_MS);
+
+  // Interactive setup (contract section 15): pub/sub, so answers are never stored.
+  let subscriber;
+  if (setupFlow && manifest.setup) {
+    const sessions = new SetupSessions({
+      service: name,
+      instance,
+      flow: setupFlow,
+      send: (step) => client.publish(`${prefix}:setup-steps`, JSON.stringify(step)),
+      onDone: () => beat().catch(() => {}),
+    });
+    subscriber = client.duplicate();
+    await subscriber.connect();
+    await subscriber.subscribe(`${prefix}:setup:${name}`, (raw) => {
+      let command;
+      try {
+        command = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      sessions.handle(command).catch((e) => log(`setup command failed: ${e.message}`));
+    });
+  }
 
   const emit = async (event) => {
     await client.xAdd(
@@ -83,6 +107,7 @@ export async function serve({ url, prefix = "deepsift", isReady, handle, signal,
     }
   } finally {
     clearInterval(timer);
+    if (subscriber) await subscriber.quit().catch(() => {});
     await client.xAdd(`${prefix}:registry`, "*", { event: "deregister", service: name, instance });
     await client.quit();
   }

@@ -11,6 +11,7 @@ import { Limiter } from "./limiter.js";
 import { dataDir, manifest } from "./manifest.js";
 import { runTask } from "./runtask.js";
 import { authDirOf, close, connect, isLinked } from "./session.js";
+import { whatsappLinkFlow } from "./setup.js";
 import { serve } from "./worker.js";
 
 const DATA = dataDir();
@@ -131,11 +132,12 @@ const commands = {
     const session = sessionProvider();
     const controller = new AbortController();
     for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => controller.abort());
-    if (!isLinked(DATA)) say('Not linked yet: run "deepsift-whatsapp link". Waiting…');
+    if (!isLinked(DATA)) say("Not linked yet: use Associer in the GUI (or deepsift-whatsapp link). Waiting…");
     try {
       await serve({
         url: process.env.REDIS_URL ?? "redis://localhost:6379/0",
         isReady: () => isLinked(DATA),
+        setupFlow: whatsappLinkFlow(DATA),
         signal: controller.signal,
         log: say,
         handle: (task, emit) => runTask(task, { getSock: () => session.get(), limiterFor, emit }),

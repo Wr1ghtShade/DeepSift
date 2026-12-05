@@ -35,7 +35,7 @@ deepsift user nightowl_77 --enable telegram
 
 In Docker, the keys come from your `.env` and the session lives in the `telegram-data` volume:
 
-The service runs with the stack but stays unchecked and idle until it is set up. Put `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env`, then once:
+The service runs with the stack but stays unchecked and idle until it is set up. Set it up once from the GUI: **Services > telegram > Associer**, then enter the API keys (if not in `.env`), the dedicated number, the code Telegram sends to that account, and its 2FA password if it has one. The keys are kept in the data volume (`telegram/api.json`, mode 0600). From a terminal instead, with `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env`:
 
 ```
 docker compose up -d svc-telegram && docker compose exec -it svc-telegram deepsift-telegram login

@@ -1,10 +1,10 @@
 contract: 1
 name: whatsapp
-version: 0.1.0
+version: 0.2.0
 description: >-
   Whether a phone number has a WhatsApp account, and its public profile (picture,
   about, business details) when the owner's privacy settings show it to everyone.
-  Uses your own dedicated WhatsApp account, linked once. Off by default.
+  Uses your own dedicated WhatsApp account, linked once with Associer. Unchecked by default.
 inputs: [phone]
 outputs: [profile, image, email]
 links: [found_on, avatar, business_email]
@@ -15,6 +15,7 @@ concurrency: 1
 rate_limit: 1/m
 secrets: []
 enabled_by_default: false
+setup: true
 options:
   min_interval:
     type: int

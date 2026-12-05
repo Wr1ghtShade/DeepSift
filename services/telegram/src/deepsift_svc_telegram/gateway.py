@@ -8,8 +8,10 @@ account only if its owner lets anyone find them by number.
 
 from __future__ import annotations
 
+import json
 import os
 import random
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,17 +57,47 @@ def session_path() -> Path:
     return Path(base) / "telegram" / "deepsift"
 
 
-def make_client() -> TelegramClient:
+def credentials_path() -> Path:
+    return session_path().parent / "api.json"
+
+
+def api_credentials() -> tuple[int, str] | None:
+    """TELEGRAM_API_ID / TELEGRAM_API_HASH, or the pair saved by the GUI setup."""
+    raw_id, raw_hash = os.environ.get("TELEGRAM_API_ID"), os.environ.get("TELEGRAM_API_HASH")
+    if not (raw_id and raw_hash):
+        try:
+            saved = json.loads(credentials_path().read_text(encoding="utf-8"))
+            raw_id, raw_hash = str(saved["api_id"]), str(saved["api_hash"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
     try:
-        api_id = int(os.environ["TELEGRAM_API_ID"])
-        api_hash = os.environ["TELEGRAM_API_HASH"]
-    except (KeyError, ValueError) as exc:
+        return int(raw_id), raw_hash
+    except ValueError:
+        return None
+
+
+def save_api_credentials(api_id: int, api_hash: str) -> None:
+    """Keep the pair for the next starts, readable by this user only."""
+    path = credentials_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"api_id": api_id, "api_hash": api_hash}, handle)
+    os.replace(tmp, path)
+
+
+def make_client(credentials: tuple[int, str] | None = None) -> TelegramClient:
+    credentials = credentials or api_credentials()
+    if credentials is None:
         raise ServiceError(
-            ErrorCode.NEEDS_CONFIG, "set TELEGRAM_API_ID and TELEGRAM_API_HASH (my.telegram.org)"
-        ) from exc
+            ErrorCode.NEEDS_CONFIG,
+            "no Telegram API keys: use Associer in the GUI, or set TELEGRAM_API_ID and "
+            "TELEGRAM_API_HASH (my.telegram.org)",
+        )
     path = session_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    return TelegramClient(str(path), api_id, api_hash)
+    return TelegramClient(str(path), credentials[0], credentials[1])
 
 
 class TelethonGateway:

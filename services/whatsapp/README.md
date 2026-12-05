@@ -35,7 +35,7 @@ deepsift-whatsapp check +33612345678   # quick check without the rest of DeepSif
 
 In Docker, the session lives in the `whatsapp-data` volume:
 
-The service runs with the stack but stays unchecked and idle until the account is linked, once:
+The service runs with the stack but stays unchecked and idle until the account is linked. Link it once from the GUI: **Services > whatsapp > Associer**, type the dedicated number, then type the code shown on that phone (WhatsApp > Linked devices > Link with phone number). From a terminal instead:
 
 ```
 docker compose exec svc-whatsapp node src/cli.js link --phone +33XXXXXXXXX && docker compose restart svc-whatsapp

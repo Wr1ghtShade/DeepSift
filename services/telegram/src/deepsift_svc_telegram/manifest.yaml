@@ -1,10 +1,11 @@
 contract: 1
 name: telegram
-version: 0.1.0
+version: 0.2.0
 description: >-
   Telegram account behind a phone number (when its owner lets anyone find them by
   number) or a public @username: names, bio, picture, last-seen category. Uses your own
-  dedicated Telegram account through the official API. Off by default.
+  dedicated Telegram account through the official API, linked once with Associer.
+  Unchecked by default.
 inputs: [phone, username]
 outputs: [profile, image, identity, username, phone]
 links: [found_on, avatar, identity, username, phone]
@@ -13,8 +14,11 @@ license: MIT (Telethon)
 timeout: 90s
 concurrency: 1
 rate_limit: 1/m
-secrets: [TELEGRAM_API_ID, TELEGRAM_API_HASH]
+secrets: []
+# Or entered once through Associer in the GUI (kept in the data volume).
+optional_secrets: [TELEGRAM_API_ID, TELEGRAM_API_HASH]
 enabled_by_default: false
+setup: true
 options:
   min_interval:
     type: int

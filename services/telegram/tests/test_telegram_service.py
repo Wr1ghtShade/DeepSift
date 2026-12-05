@@ -260,7 +260,9 @@ async def test_local_numbers_need_a_region():
 def test_opt_in_and_secrets(monkeypatch):
     manifest = svc.TelegramService.get_manifest()
     assert manifest.enabled_by_default is False
-    assert manifest.secrets == ["TELEGRAM_API_ID", "TELEGRAM_API_HASH"]
+    assert manifest.secrets == []
+    assert manifest.optional_secrets == ["TELEGRAM_API_ID", "TELEGRAM_API_HASH"]
+    assert manifest.setup is True
     assert LocalRun({"telegram": svc.TelegramService()}).plan(EntityType.PHONE) == []
     monkeypatch.delenv("TELEGRAM_API_ID")
     enabled = LocalRun({"telegram": svc.TelegramService()}, enabled={"telegram"})
@@ -269,14 +271,134 @@ def test_opt_in_and_secrets(monkeypatch):
 
 async def test_missing_setup_until_logged_in(monkeypatch, tmp_path):
     from deepsift_svc_telegram import TelegramService
+    from deepsift_svc_telegram.gateway import api_credentials, save_api_credentials
 
+    monkeypatch.setenv("DEEPSIFT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("TELEGRAM_API_ID", raising=False)
+    monkeypatch.delenv("TELEGRAM_API_HASH", raising=False)
+    service = TelegramService()
+    assert await service.missing_setup() == ["Telegram API keys (my.telegram.org): use Associer"]
+    save_api_credentials(123, "abc")
+    assert api_credentials() == (123, "abc")
+    assert (tmp_path / "telegram" / "api.json").stat().st_mode & 0o777 == 0o600
+    assert await service.missing_setup() == ["log the dedicated account in: use Associer"]
+    (tmp_path / "telegram" / "deepsift.session").write_bytes(b"")
+    assert await service.missing_setup() == []
+    monkeypatch.setenv("TELEGRAM_API_ID", "7")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "env")
+    assert api_credentials() == (7, "env")  # the environment wins
+
+
+class SetupClient:
+    """Plays Telegram's side of a login."""
+
+    def __init__(self, authorized=False, password="s3cret", code="12345"):
+        self.authorized = authorized
+        self.password = password
+        self.code = code
+        self.calls = []
+
+    async def connect(self):
+        self.calls.append("connect")
+
+    async def disconnect(self):
+        self.calls.append("disconnect")
+
+    async def is_user_authorized(self):
+        return self.authorized
+
+    async def get_me(self):
+        return types.User(id=1, username="dedicated_bot_account")
+
+    async def send_code_request(self, phone):
+        self.calls.append(("code", phone))
+        return types.auth.SentCode(
+            type=types.auth.SentCodeTypeApp(length=5), phone_code_hash="hash"
+        )
+
+    async def sign_in(self, phone=None, code=None, password=None, phone_code_hash=None):
+        if password is not None:
+            if password != self.password:
+                raise errors.PasswordHashInvalidError(request=None)
+            return
+        assert phone_code_hash == "hash"
+        if code != self.code:
+            raise errors.PhoneCodeInvalidError(request=None)
+        if self.password:
+            raise errors.SessionPasswordNeededError(request=None)
+
+
+async def converse(service, answers):
+    """Run the setup, answering each question in turn; return the steps."""
+    import asyncio
+
+    from deepsift_sdk.setup import SetupIO, run_setup
+
+    steps = []
+    queue = list(answers)
+
+    async def send(step):
+        steps.append(step)
+        if step.state == "ask":
+            io.answer(queue.pop(0))
+
+    io = SetupIO("s", "telegram", "i", send)
+    await asyncio.wait_for(run_setup(service, io), 5)
+    return steps
+
+
+async def test_setup_with_keys_code_and_password(monkeypatch, tmp_path):
+    monkeypatch.setenv("DEEPSIFT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("TELEGRAM_API_ID", raising=False)
+    monkeypatch.delenv("TELEGRAM_API_HASH", raising=False)
+    client = SetupClient()
+    service = svc.TelegramService()
+    monkeypatch.setattr(service, "setup_client", lambda credentials: client)
+    steps = await converse(
+        service,
+        [
+            {"api_id": "123", "api_hash": "abc"},
+            {"phone": "+33600000000"},
+            {"code": "11111"},  # wrong
+            {"code": "12345"},
+            {"password": "nope"},
+            {"password": "s3cret"},
+        ],
+    )
+    asks = [s for s in steps if s.state == "ask"]
+    assert [s.fields[0].name for s in asks] == [
+        "api_id",
+        "phone",
+        "code",
+        "code",
+        "password",
+        "password",
+    ]
+    assert "incorrect" in asks[3].message and "incorrect" in asks[5].message
+    assert steps[-1].state == "done"
+    assert steps[-1].message == "Connecté en tant que @dedicated_bot_account."
+    assert ("code", "+33600000000") in client.calls and client.calls[-1] == "disconnect"
+    from deepsift_svc_telegram.gateway import api_credentials
+
+    assert api_credentials() == (123, "abc")
+    assert all("s3cret" not in s.model_dump_json() for s in steps)
+
+
+async def test_setup_failures(monkeypatch, tmp_path):
     monkeypatch.setenv("DEEPSIFT_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("TELEGRAM_API_ID", "1")
     monkeypatch.setenv("TELEGRAM_API_HASH", "x")
-    service = TelegramService()
-    assert await service.missing_setup() == ["log in: deepsift-telegram login"]
-    (tmp_path / "telegram").mkdir()
-    (tmp_path / "telegram" / "deepsift.session").write_bytes(b"")
-    assert await service.missing_setup() == []
+    service = svc.TelegramService()
+
+    monkeypatch.setattr(service, "setup_client", lambda c: SetupClient(password=""))
+    steps = await converse(service, [{"phone": "+33600000000"}] + [{"code": "0"}] * 3)
+    assert steps[-1].state == "error" and steps[-1].message == "Code incorrect."
+
+    monkeypatch.setattr(service, "setup_client", lambda c: SetupClient(authorized=True))
+    steps = await converse(service, [])
+    assert steps[-1].message == "Déjà connecté en tant que @dedicated_bot_account."
+
     monkeypatch.delenv("TELEGRAM_API_ID")
-    assert await service.missing_setup() == []  # the missing secret is reported instead
+    monkeypatch.delenv("TELEGRAM_API_HASH")
+    steps = await converse(service, [{"api_id": "abc", "api_hash": "x"}])
+    assert steps[-1].state == "error" and "nombre" in steps[-1].message
