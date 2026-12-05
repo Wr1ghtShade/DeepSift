@@ -16,11 +16,23 @@ import uvicorn  # noqa: E402
 from deepsift_gateway.api import create_app  # noqa: E402
 from deepsift_gateway.executors import LocalExecutor  # noqa: E402
 from deepsift_gateway.settings import Settings  # noqa: E402
-from fakes import AvatarProfileService, FakeHashService, FakeService, OtherFakeService  # noqa: E402
+from fakes import (  # noqa: E402
+    AvatarProfileService,
+    FakeHashService,
+    FakeService,
+    LinkService,
+    OtherFakeService,
+)
 
 services = {
     cls.get_manifest().name: cls()
-    for cls in (FakeService, OtherFakeService, AvatarProfileService, FakeHashService)
+    for cls in (
+        FakeService,
+        OtherFakeService,
+        AvatarProfileService,
+        FakeHashService,
+        LinkService,
+    )
 }
 data = Path(tempfile.mkdtemp(prefix="deepsift-e2e-"))
 settings = Settings(

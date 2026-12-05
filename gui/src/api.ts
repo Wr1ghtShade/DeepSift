@@ -122,10 +122,29 @@ export interface ServiceInfo {
   rate_limit: string | null;
   enabled: boolean;
   enabled_by_default: boolean;
+  /** The service can be linked to an account from the GUI. */
+  setup: boolean;
   state: ServiceState;
   missing: string[];
   options: Record<string, OptionSpec>;
   instances: { id: string; state: string; running: number }[];
+}
+
+export interface SetupField {
+  name: string;
+  label: string;
+  kind: "text" | "secret" | "tel" | "number";
+  hint: string;
+  optional: boolean;
+}
+
+export interface SetupState {
+  session_id: string;
+  service: string;
+  state: "working" | "ask" | "show" | "done" | "error";
+  message: string;
+  fields: SetupField[];
+  code: string | null;
 }
 
 export interface GatewayInfo {
@@ -220,6 +239,13 @@ export const api = {
       method: "PATCH",
       body: json({ enabled }),
     }),
+
+  startSetup: (service: string) =>
+    request<SetupState>(`/services/${service}/setup`, { method: "POST" }),
+  setupState: (session: string) => request<SetupState>(`/setup/${session}`),
+  answerSetup: (session: string, values: Record<string, string>) =>
+    request<void>(`/setup/${session}/input`, { method: "POST", body: json({ values }) }),
+  cancelSetup: (session: string) => request<void>(`/setup/${session}`, { method: "DELETE" }),
 
   uploadImage: (file: Blob) =>
     request<{ sha256: string; selector: string; mime: string }>("/blobs", {

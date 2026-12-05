@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { type EntityType, type ServiceInfo, api } from "../api";
 import { Choice } from "../components/Choice";
+import { SetupDialog } from "../components/SetupDialog";
 import { SELECTOR_TYPES, SERVICE_STATE_LABEL, TYPE_LABEL } from "../labels";
 
 function manifestText(service: ServiceInfo): string {
@@ -36,6 +37,7 @@ export function ServicesPage() {
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
   const [filter, setFilter] = useState<"all" | EntityType>("all");
   const [selected, setSelected] = useState<string | null>(null);
+  const [linking, setLinking] = useState<string | null>(null);
   const toggle = useMutation({
     mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
       api.setServiceEnabled(name, enabled),
@@ -116,9 +118,20 @@ export function ServicesPage() {
                     <td data-label="Entrée">{service.inputs.map((t) => TYPE_LABEL[t]).join(", ")}</td>
                     <td data-label="Sortie">{service.outputs.map((t) => TYPE_LABEL[t]).join(", ")}</td>
                     <td data-label="État">
-                      <span className={`badge ${service.state}`}>
-                        {SERVICE_STATE_LABEL[service.state]}
-                      </span>
+                      <div className="state-cell">
+                        <span className={`badge ${service.state}`}>
+                          {SERVICE_STATE_LABEL[service.state]}
+                        </span>
+                        {service.setup && service.state === "needs_config" && (
+                          <button
+                            type="button"
+                            className="button small primary"
+                            onClick={() => setLinking(service.name)}
+                          >
+                            Associer<span className="visually-hidden"> {service.name}</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td data-label="Activé">
                       <input
@@ -141,14 +154,24 @@ export function ServicesPage() {
               <p className="muted small-text">Le contrat que ce service publie à la gateway.</p>
               <pre className="manifest">{manifestText(current)}</pre>
               {current.missing.length > 0 && (
-                <p className="notice">
-                  Variables à définir pour ce service : {current.missing.join(", ")}.
-                </p>
+                <p className="notice">À faire avant de l'utiliser : {current.missing.join(", ")}.</p>
+              )}
+              {current.setup && current.state !== "offline" && (
+                <div className="actions">
+                  <button
+                    type="button"
+                    className={current.state === "needs_config" ? "button primary" : "button"}
+                    onClick={() => setLinking(current.name)}
+                  >
+                    {current.state === "needs_config" ? "Associer un compte" : "Vérifier l'association"}
+                  </button>
+                </div>
               )}
             </aside>
           )}
         </div>
       )}
+      <SetupDialog service={linking} onClose={() => setLinking(null)} />
     </>
   );
 }

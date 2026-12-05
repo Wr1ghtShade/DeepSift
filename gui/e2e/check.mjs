@@ -98,6 +98,26 @@ await step("services", async () => {
   await page.waitForSelector("#h-manifest", { timeout: 5000 });
 });
 
+await step("associer", async () => {
+  await page.goto(`${BASE}/services`, { waitUntil: "networkidle0" });
+  await page.click('button.button.small.primary');
+  await page.waitForSelector("dialog[open] input[name=phone]", { timeout: 5000 });
+  await page.type("dialog[open] input[name=phone]", "+33600000000");
+  await page.click("dialog[open] button[type=submit][form]");
+  await page.waitForSelector("dialog[open] input[name=pin]", { timeout: 5000 });
+  await page.type("dialog[open] input[name=pin]", "0000");
+  await page.click("dialog[open] button[type=submit][form]");
+  await waitFor("the link to be done", () =>
+    document.querySelector("dialog[open] .notice.ok")?.textContent?.includes("Associé"),
+  );
+  await page.click("dialog[open] .actions button.primary");
+  await waitFor("the service to be online", () =>
+    [...document.querySelectorAll("tbody tr")].some(
+      (row) => row.textContent.includes("link") && row.textContent.includes("En ligne"),
+    ),
+  );
+});
+
 await step("settings-light-theme", async () => {
   await page.goto(`${BASE}/settings`, { waitUntil: "networkidle0" });
   await page.waitForSelector("#h-gateway");
